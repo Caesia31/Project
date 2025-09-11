@@ -1,6 +1,26 @@
 <?php
 session_start();
+
+// Handle logout request
+if (isset($_GET['logout'])) {
+    session_destroy();
+    session_start();
+    header("Location: tradeperson-login.php");
+    exit();
+}
+
+// If tradesperson is already logged in and not explicitly logging out, redirect to dashboard
+if (isset($_SESSION['tradesperson_id']) && !isset($_GET['logout'])) {
+    header("Location: tradesperson-dashboard.php");
+    exit();
+}
+
 $message = '';
+
+// Check for message in URL
+if (isset($_GET['message'])) {
+    $message = htmlspecialchars($_GET['message']);
+}
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
     $conn = new mysqli("localhost", "root", "", "project1");
@@ -38,10 +58,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 // Set session
                 $_SESSION['tradesperson_id'] = $tradesperson['id'];
                 $_SESSION['tradesperson_name'] = $tradesperson['name'];
+                $_SESSION['user_type'] = 'tradesperson';
                 
                 // Redirect to dashboard
                 header("Location: tradesperson-dashboard.php");
-                exit;
+                exit();
             } else {
                 $message = "Invalid email or password!";
             }
@@ -279,6 +300,24 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         debugInfo.style.display = 'none';
       }
     }
+
+    // Prevent back button after login
+    if (window.history.replaceState) {
+        window.history.replaceState(null, null, window.location.href);
+    }
+
+    window.addEventListener('load', function() {
+        window.addEventListener('pageshow', function(event) {
+            if (event.persisted) {
+                window.location.reload();
+            }
+        });
+    });
+
+    // Disable back button functionality
+    window.addEventListener('popstate', function(event) {
+        window.history.pushState(null, null, window.location.href);
+    });
   </script>
 
 </body>

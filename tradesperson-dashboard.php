@@ -1,17 +1,11 @@
 <?php
 session_start();
 
-// TEMPORARY: For testing, set a tradesperson ID manually
-// Check if tradesperson is logged in
-if (!isset($_SESSION['tradesperson_id'])) {
+// Check if tradesperson is logged in, redirect to login if not
+if (!isset($_SESSION['tradesperson_id']) || $_SESSION['user_type'] !== 'tradesperson') {
     header("Location: tradesperson-login.php");
     exit();
 }
-if (!isset($_SESSION['tradesperson_id'])) {
-    header("Location: tradesperson-login.php");
-    exit();
-}
-
 
 $tradesperson_id = $_SESSION['tradesperson_id'];
 
@@ -68,48 +62,85 @@ while ($row = $reviewResult->fetch_assoc()) {
 }
 $reviewStmt->close();
 
-// Get recent bookings (create sample data if bookings table doesn't exist yet)
+// Get recent bookings
 $bookings = [];
-// Check if bookings table exists
 $tableCheck = $conn->query("SHOW TABLES LIKE 'bookings'");
 if ($tableCheck && $tableCheck->num_rows > 0) {
+    // Get bookings with client contact info
     $bookingStmt = $conn->prepare("
-        SELECT * FROM bookings 
-        WHERE tradesperson_id = ? 
-        ORDER BY created_at DESC 
+        SELECT b.*, c.name as client_name, c.phone as client_phone, c.email as client_email
+        FROM bookings b 
+        LEFT JOIN clients c ON b.client_id = c.id
+        WHERE b.tradesperson_id = ? 
+        ORDER BY b.created_at DESC 
         LIMIT 5
     ");
     $bookingStmt->bind_param("i", $tradesperson_id);
     $bookingStmt->execute();
     $bookingResult = $bookingStmt->get_result();
     while ($row = $bookingResult->fetch_assoc()) {
+        // If client info is missing, try to get it by client_name
+        if (empty($row['client_phone']) && !empty($row['client_name'])) {
+            $clientStmt = $conn->prepare("SELECT phone, email FROM clients WHERE name = ? LIMIT 1");
+            $clientStmt->bind_param("s", $row['client_name']);
+            $clientStmt->execute();
+            $clientResult = $clientStmt->get_result();
+            if ($clientResult->num_rows > 0) {
+                $clientData = $clientResult->fetch_assoc();
+                $row['client_phone'] = $clientData['phone'];
+                $row['client_email'] = $clientData['email'];
+            }
+            $clientStmt->close();
+        }
         $bookings[] = $row;
     }
     $bookingStmt->close();
-} else {
-    // Sample bookings for demonstration (remove when you have real bookings table)
-    $bookings = [
-        [
-            'id' => 1,
-            'client_name' => 'John Doe',
-            'service_type' => 'Garden Maintenance',
-            'location' => 'Yaoundé, Centre',
-            'preferred_date' => '2025-08-25',
-            'preferred_time' => '10:00 AM',
-            'status' => 'pending',
-            'description' => 'Need lawn mowing and hedge trimming'
-        ],
-        [
-            'id' => 2,
-            'client_name' => 'Marie Dubois',
-            'service_type' => 'Landscaping',
-            'location' => 'Douala, Littoral',
-            'preferred_date' => '2025-08-27',
-            'preferred_time' => '2:00 PM',
-            'status' => 'accepted',
-            'description' => 'Complete garden redesign project'
-        ]
-    ];
+}
+
+$conn->close();
+
+// Reconnect for notifications
+$conn = new mysqli($host, $user, $password, $dbname);
+if ($conn->connect_error) {
+    die("Connection failed: " . $conn->connect_error);
+}
+
+// Handle mark notification as read
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['mark_read'])) {
+    $notification_id = intval($_POST['notification_id']);
+
+    // Check if notifications table exists
+    $tableCheck = $conn->query("SHOW TABLES LIKE 'notifications'");
+    if ($tableCheck && $tableCheck->num_rows > 0) {
+        $stmt = $conn->prepare("UPDATE notifications SET is_read = 1 WHERE id = ? AND tradesperson_id = ?");
+        $stmt->bind_param("ii", $notification_id, $tradesperson_id);
+        $stmt->execute();
+        $stmt->close();
+    }
+}
+
+// CORRECTED: Get tradesperson notifications - only notifications FOR tradespeople
+$notifications = [];
+$tableCheck = $conn->query("SHOW TABLES LIKE 'notifications'");
+if ($tableCheck && $tableCheck->num_rows > 0) {
+    // Tradespeople should only see notifications where they are the target recipient
+    // booking_accepted, booking_declined, booking_completed notifications go to CLIENTS, not tradespeople
+    $notificationStmt = $conn->prepare("
+        SELECT n.*, c.name as client_name, c.phone as client_phone, c.email as client_email
+        FROM notifications n
+        LEFT JOIN clients c ON n.client_id = c.id
+        WHERE n.tradesperson_id = ? 
+        AND n.type IN ('application_accepted', 'application_declined', 'task_assigned', 'booking_request')
+        ORDER BY n.created_at DESC
+        LIMIT 10
+    ");
+    $notificationStmt->bind_param("i", $tradesperson_id);
+    $notificationStmt->execute();
+    $notificationResult = $notificationStmt->get_result();
+    while ($row = $notificationResult->fetch_assoc()) {
+        $notifications[] = $row;
+    }
+    $notificationStmt->close();
 }
 
 $conn->close();
@@ -444,6 +475,7 @@ $conn->close();
         .booking-actions {
             display: flex;
             gap: 12px;
+            margin-top: 15px;
         }
 
         .btn {
@@ -496,10 +528,6 @@ $conn->close();
             display: block;
         }
 
-        .full-width {
-            grid-column: 1 / -1;
-        }
-
         .welcome-banner {
             grid-column: 1 / -1;
             background: teal;
@@ -520,18 +548,222 @@ $conn->close();
             font-size: 1.1rem;
         }
 
+        /* Quick Actions */
+        .quick-actions {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .action-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 12px 20px;
+            background: rgba(255, 255, 255, 0.2);
+            backdrop-filter: blur(10px);
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            color: white;
+            text-decoration: none;
+            border-radius: 12px;
+            font-weight: bold;
+            font-size: 1em;
+            transition: all 0.3s ease;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+        }
+
+        .action-btn:hover {
+            background: rgba(255, 255, 255, 0.3);
+            transform: translateY(-2px);
+            box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+        }
+
+        .action-btn.primary {
+            background: rgba(255, 255, 255, 0.9);
+            color: teal;
+            border-color: rgba(255, 255, 255, 0.9);
+        }
+
+        .action-btn.primary:hover {
+            background: white;
+            color: teal;
+        }
+
+        /* Notifications */
+        .notifications-container {
+            max-height: 400px;
+            overflow-y: auto;
+            padding-right: 10px;
+        }
+
+        .notifications-container::-webkit-scrollbar {
+            width: 6px;
+        }
+
+        .notifications-container::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 10px;
+        }
+
+        .notifications-container::-webkit-scrollbar-thumb {
+            background: #667eea;
+            border-radius: 10px;
+        }
+
+        .notification-item {
+            background: rgba(255, 255, 255, 0.9);
+            backdrop-filter: blur(10px);
+            margin-bottom: 15px;
+            padding: 20px;
+            border-radius: 12px;
+            border-left: 5px solid #00796b;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+            transition: all 0.3s ease;
+        }
+
+        .notification-item:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+        }
+
+        .notification-item.unread {
+            border-left-color: #ff6b35;
+            background: rgba(255, 255, 255, 0.95);
+        }
+
+        .notification-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .notification-type {
+            font-weight: bold;
+            color: #00796b;
+        }
+
+        .notification-date {
+            color: #666;
+            font-size: 0.9em;
+        }
+
+        .notification-message {
+            color: #555;
+            line-height: 1.5;
+            margin-bottom: 15px;
+        }
+
+        /* Contact Actions */
+        .contact-actions {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-top: 15px;
+            padding-top: 15px;
+            border-top: 1px solid #e0e0e0;
+            flex-wrap: wrap;
+        }
+
+        .contact-label {
+            font-weight: bold;
+            color: #00796b;
+            margin-right: 10px;
+            flex-basis: 100%;
+            margin-bottom: 8px;
+        }
+
+        .contact-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            padding: 8px 15px;
+            border-radius: 20px;
+            text-decoration: none;
+            font-weight: bold;
+            font-size: 0.9em;
+            transition: all 0.3s ease;
+            border: none;
+            cursor: pointer;
+        }
+
+        .call-btn {
+            background: #4CAF50;
+            color: white;
+        }
+
+        .call-btn:hover {
+            background: #45a049;
+            transform: translateY(-1px);
+        }
+
+        .sms-btn {
+            background: #2196F3;
+            color: white;
+        }
+
+        .sms-btn:hover {
+            background: #1976D2;
+            transform: translateY(-1px);
+        }
+
+        .email-btn {
+            background: #FF5722;
+            color: white;
+        }
+
+        .email-btn:hover {
+            background: #E64A19;
+            transform: translateY(-1px);
+        }
+
+        .contact-info-display {
+            background: #f8f9fa;
+            padding: 8px 12px;
+            border-radius: 15px;
+            color: #666;
+            font-size: 0.9em;
+            margin-left: 10px;
+        }
+
+        .mark-read-btn {
+            background: #00796b;
+            color: white;
+            border: none;
+            padding: 5px 12px;
+            border-radius: 15px;
+            cursor: pointer;
+            font-size: 0.8em;
+            margin-top: 10px;
+        }
+
+        .notification-badge {
+            background: #ff6b35;
+            color: white;
+            border-radius: 50%;
+            width: 20px;
+            height: 20px;
+            font-size: 0.7em;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            margin-left: 5px;
+        }
+
         @media (max-width: 768px) {
             .main-container {
                 grid-template-columns: 1fr;
                 gap: 20px;
                 margin: 20px auto;
             }
-            
+
             .header-content {
                 flex-direction: column;
                 gap: 15px;
             }
-            
+
             .stats-grid {
                 grid-template-columns: 1fr;
             }
@@ -569,6 +801,16 @@ $conn->close();
     <div class="welcome-banner">
         <h1>Welcome back, <?= $tradesperson ? htmlspecialchars($tradesperson['name']) : 'User' ?>!</h1>
         <p>Manage your bookings and track your performance</p>
+
+        <!-- Quick Actions for Tradespeople -->
+        <div class="quick-actions">
+            <a href="browsetasks.php" class="action-btn primary">
+                <i class="fas fa-search"></i> Browse Available Tasks
+            </a>
+            <a href="tradeperson-dashboard.php" class="action-btn">
+                <i class="fas fa-tachometer-alt"></i> My Dashboard
+            </a>
+        </div>
     </div>
 
     <!-- Stats Overview -->
@@ -622,6 +864,32 @@ $conn->close();
                                 <strong>Details:</strong> <?= htmlspecialchars($booking['description']) ?>
                             </div>
                         <?php endif; ?>
+
+                        <!-- Client Contact Info -->
+                        <?php if (!empty($booking['client_phone']) || !empty($booking['client_email'])): ?>
+                            <div class="contact-actions">
+                                <div class="contact-label">
+                                    <i class="fas fa-user"></i> Contact <?= htmlspecialchars($booking['client_name'] ?? 'Client') ?>:
+                                </div>
+                                <?php if (!empty($booking['client_phone'])): ?>
+                                    <a href="tel:<?= htmlspecialchars($booking['client_phone']) ?>" class="contact-btn call-btn">
+                                        <i class="fas fa-phone"></i> Call
+                                    </a>
+                                    <a href="sms:<?= htmlspecialchars($booking['client_phone']) ?>" class="contact-btn sms-btn">
+                                        <i class="fas fa-sms"></i> SMS
+                                    </a>
+                                    <div class="contact-info-display">
+                                        <i class="fas fa-mobile-alt"></i> <?= htmlspecialchars($booking['client_phone']) ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if (!empty($booking['client_email'])): ?>
+                                    <a href="mailto:<?= htmlspecialchars($booking['client_email']) ?>" class="contact-btn email-btn">
+                                        <i class="fas fa-envelope"></i> Email
+                                    </a>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+
                         <?php if (($booking['status'] ?? 'pending') === 'pending'): ?>
                             <div class="booking-actions">
                                 <button class="btn btn-accept" onclick="updateBookingStatus(<?= $booking['id'] ?? 0 ?>, 'accepted')">
@@ -643,15 +911,97 @@ $conn->close();
         </div>
     </div>
 
+    <!-- Notifications -->
+    <div class="dashboard-card">
+        <div class="card-header">
+            <div class="card-icon">
+                <i class="fas fa-bell"></i>
+            </div>
+            <div class="card-title">Notifications
+                <?php if (count(array_filter($notifications, function($n) { return !$n['is_read']; })) > 0): ?>
+                    <span class="notification-badge" style="font-size: 0.7em; margin-left: 10px;">
+                        <?= count(array_filter($notifications, function($n) { return !$n['is_read']; })) ?>
+                    </span>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <div class="notifications-container">
+            <?php if (count($notifications) > 0): ?>
+                <?php foreach ($notifications as $notification): ?>
+                    <div class="notification-item <?= !$notification['is_read'] ? 'unread' : '' ?>">
+                        <div class="notification-header">
+                            <div class="notification-type">
+                                <?php
+                                $typeIcons = [
+                                    'application_accepted' => '<i class="fas fa-check-circle" style="color: #28a745;"></i> Application Accepted',
+                                    'application_declined' => '<i class="fas fa-times-circle" style="color: #dc3545;"></i> Application Declined',
+                                    'booking_request' => '<i class="fas fa-calendar-plus" style="color: #007bff;"></i> New Booking Request',
+                                    'task_assigned' => '<i class="fas fa-tasks" style="color: #28a745;"></i> Task Assigned'
+                                ];
+                                echo $typeIcons[$notification['type']] ?? '<i class="fas fa-info-circle"></i> Notification';
+                                ?>
+                            </div>
+                            <div class="notification-date">
+                                <?= date('M j, Y - g:i A', strtotime($notification['created_at'])) ?>
+                            </div>
+                        </div>
+                        <div class="notification-message">
+                            <?= htmlspecialchars($notification['message']) ?>
+                        </div>
+
+                        <?php if (!empty($notification['client_phone']) || !empty($notification['client_email'])): ?>
+                            <div class="contact-actions">
+                                <div class="contact-label">
+                                    <i class="fas fa-phone-alt"></i> Contact <?= htmlspecialchars($notification['client_name'] ?? 'Client') ?>:
+                                </div>
+                                <?php if (!empty($notification['client_phone'])): ?>
+                                    <a href="tel:<?= htmlspecialchars($notification['client_phone']) ?>" class="contact-btn call-btn">
+                                        <i class="fas fa-phone"></i> Call
+                                    </a>
+                                    <a href="sms:<?= htmlspecialchars($notification['client_phone']) ?>" class="contact-btn sms-btn">
+                                        <i class="fas fa-sms"></i> SMS
+                                    </a>
+                                    <div class="contact-info-display">
+                                        <i class="fas fa-mobile-alt"></i> <?= htmlspecialchars($notification['client_phone']) ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if (!empty($notification['client_email'])): ?>
+                                    <a href="mailto:<?= htmlspecialchars($notification['client_email']) ?>" class="contact-btn email-btn">
+                                        <i class="fas fa-envelope"></i> Email
+                                    </a>
+                                <?php endif; ?>
+                            </div>
+                        <?php endif; ?>
+
+                        <?php if (!$notification['is_read']): ?>
+                            <form method="POST" style="display: inline;">
+                                <input type="hidden" name="notification_id" value="<?= $notification['id'] ?>">
+                                <button type="submit" name="mark_read" class="mark-read-btn">
+                                    <i class="fas fa-check"></i> Mark as Read
+                                </button>
+                            </form>
+                        <?php endif; ?>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <div class="no-data">
+                    <i class="fas fa-bell-slash"></i>
+                    <div>No notifications yet. You'll receive updates about your applications and bookings here!</div>
+                </div>
+            <?php endif; ?>
+        </div>
+    </div>
+
     <!-- Client Reviews -->
-    <div class="dashboard-card full-width">
+    <div class="dashboard-card">
         <div class="card-header">
             <div class="card-icon">
                 <i class="fas fa-star"></i>
             </div>
             <div class="card-title">Client Reviews</div>
         </div>
-        
+
         <div class="reviews-container">
             <?php if (count($reviews) > 0): ?>
                 <?php foreach ($reviews as $review): ?>
@@ -685,9 +1035,13 @@ $conn->close();
 <script>
 function updateBookingStatus(bookingId, status) {
     if (confirm(`Are you sure you want to ${status} this booking?`)) {
-        // This will update the booking status
-        // You'll need to create update-booking-status.php file
-        
+        // Show loading state
+        const buttons = document.querySelectorAll(`button[onclick*="${bookingId}"]`);
+        buttons.forEach(btn => {
+            btn.disabled = true;
+            btn.innerHTML = btn.innerHTML.replace(/Accept|Decline/, 'Processing...');
+        });
+
         fetch('update-booking-status.php', {
             method: 'POST',
             headers: {
@@ -701,15 +1055,25 @@ function updateBookingStatus(bookingId, status) {
         .then(response => response.json())
         .then(data => {
             if (data.success) {
-                alert(`Booking ${status} successfully!`);
+                alert(`Booking ${status} successfully!` + (data.notification_sent ? ' Client has been notified.' : ''));
                 location.reload(); // Refresh to show updated status
             } else {
                 alert('Error updating booking status: ' + (data.message || 'Unknown error'));
+                // Re-enable buttons on error
+                buttons.forEach(btn => {
+                    btn.disabled = false;
+                    btn.innerHTML = btn.innerHTML.replace('Processing...', status === 'accepted' ? 'Accept' : 'Decline');
+                });
             }
         })
         .catch(error => {
             console.error('Error:', error);
             alert('Network error. Please try again.');
+            // Re-enable buttons on error
+            buttons.forEach(btn => {
+                btn.disabled = false;
+                btn.innerHTML = btn.innerHTML.replace('Processing...', status === 'accepted' ? 'Accept' : 'Decline');
+            });
         });
     }
 }
@@ -727,6 +1091,17 @@ function checkForNewBookings() {
 
 // Start checking for new bookings
 checkForNewBookings();
+
+// Initialize tooltips and enhanced UX
+document.addEventListener('DOMContentLoaded', function() {
+    console.log('TradeLink Pro Dashboard loaded successfully!');
+    
+    // Add smooth scrolling to containers
+    const containers = document.querySelectorAll('.bookings-container, .notifications-container, .reviews-container');
+    containers.forEach(container => {
+        container.style.scrollBehavior = 'smooth';
+    });
+});
 </script>
 
 </body>

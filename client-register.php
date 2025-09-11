@@ -1,4 +1,14 @@
 <?php
+session_start();
+
+// Handle logout request
+if (isset($_GET['logout'])) {
+    session_destroy();
+    session_start();
+    header("Location: client-register.php");
+    exit();
+}
+
 $message = '';
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
@@ -30,9 +40,15 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
       $stmt->bind_param("ssss", $name, $email, $phone, $hashed_password);
 
       if ($stmt->execute()) {
-        // ✅ Redirect to CLIENT dashboard on successful registration
+        // Get the new client ID and set up session
+        $client_id = $conn->insert_id;
+        $_SESSION['client_id'] = $client_id;
+        $_SESSION['client_name'] = $name;
+        $_SESSION['user_type'] = 'client';
+        
+        // Redirect to CLIENT dashboard on successful registration
         header("Location: clidashboard.php");
-        exit;
+        exit();
       } else {
         $message = "Registration failed. Try again.";
       }
@@ -202,7 +218,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     </form>
 
     <div class="link">
-      <a href="client-login.php">Already have an account? Login</a>
+      <a href="client-login.php?logout=1">Already have an account? Login</a>
     </div>
   </div>
 </body>

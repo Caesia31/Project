@@ -1,9 +1,89 @@
+<?php
+session_start();
+
+// Handle logout request
+if (isset($_GET['logout'])) {
+    session_destroy();
+    session_start();
+    header("Location: client-login.php");
+    exit();
+}
+
+// If client is already logged in and not explicitly logging out, redirect to dashboard
+if (isset($_SESSION['client_id']) && !isset($_GET['logout'])) {
+    header("Location: clidashboard.php");
+    exit();
+}
+
+$message = '';
+
+// Check for message in URL
+if (isset($_GET['message'])) {
+    $message = htmlspecialchars($_GET['message']);
+}
+
+if ($_SERVER["REQUEST_METHOD"] == "POST") {
+    $conn = new mysqli("localhost", "root", "", "project1");
+
+    if ($conn->connect_error) {
+        die("Connection failed: " . $conn->connect_error);
+    }
+
+    $email = trim($_POST['email']);
+    $password = trim($_POST['password']);
+
+    if (!empty($email) && !empty($password)) {
+        // Get client data
+        $stmt = $conn->prepare("SELECT id, name, password FROM clients WHERE email = ?");
+        $stmt->bind_param("s", $email);
+        $stmt->execute();
+        $result = $stmt->get_result();
+
+        if ($result->num_rows > 0) {
+            $client = $result->fetch_assoc();
+            $stored_password = $client['password'];
+            
+            // Check if password is hashed (hashed passwords start with $2y$)
+            $password_valid = false;
+            
+            if (substr($stored_password, 0, 4) === '$2y$') {
+                // Password is hashed, use password_verify
+                $password_valid = password_verify($password, $stored_password);
+            } else {
+                // Password is plain text, compare directly
+                $password_valid = ($password === $stored_password);
+            }
+            
+            if ($password_valid) {
+                // Set session
+                $_SESSION['client_id'] = $client['id'];
+                $_SESSION['client_name'] = $client['name'];
+                $_SESSION['user_type'] = 'client';
+                
+                // Redirect to dashboard
+                header("Location: clidashboard.php");
+                exit();
+            } else {
+                $message = "Invalid email or password!";
+            }
+        } else {
+            $message = "Invalid email or password!";
+        }
+        $stmt->close();
+    } else {
+        $message = "Please fill in all fields.";
+    }
+
+    $conn->close();
+}
+?>
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Client Login</title>
+  <title>Client Login - TradeLink</title>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet" />
   <style>
     * {
@@ -109,13 +189,28 @@
     .link a:hover {
       text-decoration: underline;
     }
+    .error-message {
+      background: rgba(244, 67, 54, 0.1);
+      border: 1px solid #f44336;
+      color: #d32f2f;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 20px;
+      text-align: center;
+      font-weight: 500;
+    }
   </style>
 </head>
 <body>
 
   <div class="form-container">
     <h1>Client Login</h1>
-    <form action="clidashboard.php" method="POST">
+    
+    <?php if($message): ?>
+      <div class="error-message"><?= htmlspecialchars($message) ?></div>
+    <?php endif; ?>
+    
+    <form method="POST">
       <div class="form-group">
         <input type="email" id="email" name="email" placeholder=" " required />
         <label for="email">Email</label>
@@ -133,6 +228,26 @@
       <a href="client-register.php">Don't have an account? Register</a>
     </div>
   </div>
+
+<script>
+// Prevent back button after login
+if (window.history.replaceState) {
+    window.history.replaceState(null, null, window.location.href);
+}
+
+window.addEventListener('load', function() {
+    window.addEventListener('pageshow', function(event) {
+        if (event.persisted) {
+            window.location.reload();
+        }
+    });
+});
+
+// Disable back button functionality
+window.addEventListener('popstate', function(event) {
+    window.history.pushState(null, null, window.location.href);
+});
+</script>
 
 </body>
 </html>

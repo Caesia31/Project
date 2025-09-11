@@ -1,11 +1,10 @@
 <?php
 session_start();
 
-// TEMPORARY: For testing, set a client ID manually
-// Remove this and uncomment the login check when you have login system ready
-if (!isset($_SESSION['client_id'])) {
-    $_SESSION['client_id'] = 1; // Set to ID 1 for testing
-    $_SESSION['client_name'] = 'Test Client'; // Set test name
+// Check if client is logged in, redirect to login if not
+if (!isset($_SESSION['client_id']) || $_SESSION['user_type'] !== 'client') {
+    header("Location: client-login.php");
+    exit();
 }
 
 $client_id = $_SESSION['client_id'];
@@ -47,14 +46,80 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['mark_read'])) {
     }
 }
 
-// Get client notifications with tradesperson contact info (only if table exists)
+// Handle task application acceptance
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['accept_application'])) {
+    $application_id = intval($_POST['application_id']);
+    
+    // Update application status to accepted
+    $stmt = $conn->prepare("UPDATE task_applications SET status = 'accepted' WHERE id = ?");
+    $stmt->bind_param("i", $application_id);
+    $stmt->execute();
+    $stmt->close();
+    
+    // Update task status to assigned
+    $stmt = $conn->prepare("
+        UPDATE tasks t 
+        JOIN task_applications ta ON t.id = ta.task_id 
+        SET t.status = 'assigned', t.selected_tradesperson_id = ta.tradesperson_id 
+        WHERE ta.id = ?
+    ");
+    $stmt->bind_param("i", $application_id);
+    $stmt->execute();
+    $stmt->close();
+    
+    // Create notification for tradesperson
+    $stmt = $conn->prepare("
+        INSERT INTO notifications (tradesperson_id, client_id, type, message, created_at) 
+        SELECT ta.tradesperson_id, ?, 'application_accepted', 
+               CONCAT('Your application for \"', t.title, '\" has been accepted!'), NOW()
+        FROM task_applications ta 
+        JOIN tasks t ON ta.task_id = t.id 
+        WHERE ta.id = ?
+    ");
+    $stmt->bind_param("ii", $client_id, $application_id);
+    $stmt->execute();
+    $stmt->close();
+}
+
+// Handle task application decline
+if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['decline_application'])) {
+    $application_id = intval($_POST['application_id']);
+
+    // Update application status to declined
+    $stmt = $conn->prepare("UPDATE task_applications SET status = 'declined' WHERE id = ?");
+    $stmt->bind_param("i", $application_id);
+    $stmt->execute();
+    $stmt->close();
+
+    // Create notification for tradesperson
+    $stmt = $conn->prepare("
+        INSERT INTO notifications (tradesperson_id, client_id, type, message, created_at)
+        SELECT ta.tradesperson_id, ?, 'application_declined',
+               CONCAT('Unfortunately, your application for \"', t.title, '\" has been declined.'), NOW()
+        FROM task_applications ta
+        JOIN tasks t ON ta.task_id = t.id
+        WHERE ta.id = ?
+    ");
+    $stmt->bind_param("ii", $client_id, $application_id);
+    $stmt->execute();
+    $stmt->close();
+}
+
+// Get client notifications with proper tradesperson contact info
 $notifications = [];
 $tableCheck = $conn->query("SHOW TABLES LIKE 'notifications'");
 if ($tableCheck && $tableCheck->num_rows > 0) {
     $notificationStmt = $conn->prepare("
-        SELECT n.*, t.name as tradesperson_name, t.phone as tradesperson_phone, t.email as tradesperson_email
+        SELECT n.*, 
+               t.name as tradesperson_name, 
+               t.phone as tradesperson_phone, 
+               t.email as tradesperson_email,
+               c.name as client_name,
+               c.phone as client_phone,
+               c.email as client_email
         FROM notifications n 
         LEFT JOIN tradespeople t ON n.tradesperson_id = t.id 
+        LEFT JOIN clients c ON n.client_id = c.id
         WHERE n.client_id = ? 
         ORDER BY n.created_at DESC 
         LIMIT 10
@@ -67,6 +132,25 @@ if ($tableCheck && $tableCheck->num_rows > 0) {
     }
     $notificationStmt->close();
 }
+
+// Get pending task applications for client's tasks
+$taskApplications = [];
+$applicationStmt = $conn->prepare("
+    SELECT ta.*, t.name as tradesperson_name, t.phone as tradesperson_phone, t.email as tradesperson_email,
+           tasks.title as task_title, tasks.description as task_description, tasks.budget_min, tasks.budget_max
+    FROM task_applications ta
+    JOIN tasks ON ta.task_id = tasks.id
+    JOIN tradespeople t ON ta.tradesperson_id = t.id
+    WHERE tasks.client_id = ? AND ta.status = 'pending'
+    ORDER BY ta.created_at DESC
+");
+$applicationStmt->bind_param("i", $client_id);
+$applicationStmt->execute();
+$applicationResult = $applicationStmt->get_result();
+while ($row = $applicationResult->fetch_assoc()) {
+    $taskApplications[] = $row;
+}
+$applicationStmt->close();
 
 // Get client bookings using client_id if it exists, otherwise use client_name
 $bookings = [];
@@ -149,6 +233,48 @@ $result = $conn->query($sql);
       margin-bottom: 20px;
     }
 
+    /* Quick Actions */
+    .quick-actions {
+      display: flex;
+      justify-content: center;
+      gap: 20px;
+      margin-bottom: 30px;
+      flex-wrap: wrap;
+    }
+
+    .action-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 15px 25px;
+      background: rgba(255, 255, 255, 0.25);
+      backdrop-filter: blur(12px);
+      border: 2px solid #00796b;
+      color: #00796b;
+      text-decoration: none;
+      border-radius: 16px;
+      font-weight: bold;
+      font-size: 1.1em;
+      transition: all 0.3s ease;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+    }
+
+    .action-btn:hover {
+      background: #00796b;
+      color: white;
+      transform: translateY(-3px);
+      box-shadow: 0 8px 25px rgba(0,0,0,0.2);
+    }
+
+    .action-btn.primary {
+      background: #00796b;
+      color: white;
+    }
+
+    .action-btn.primary:hover {
+      background: #004d40;
+    }
+
     /* Navigation Tabs */
     .nav-tabs {
       display: flex;
@@ -158,7 +284,7 @@ $result = $conn->query($sql);
       backdrop-filter: blur(12px);
       border-radius: 16px;
       padding: 10px;
-      max-width: 600px;
+      max-width: 800px;
       margin-left: auto;
       margin-right: auto;
     }
@@ -190,6 +316,161 @@ $result = $conn->query($sql);
 
     .tab-content.active {
       display: block;
+    }
+
+    /* Task Applications */
+    .applications-container {
+      max-width: 1000px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+      gap: 20px;
+    }
+
+    .application-card {
+      background: rgba(255, 255, 255, 0.95);
+      backdrop-filter: blur(10px);
+      padding: 25px;
+      border-radius: 16px;
+      box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+      transition: all 0.3s ease;
+      border-left: 5px solid #ff6b35;
+    }
+
+    .application-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 12px 30px rgba(0,0,0,0.15);
+    }
+
+    .application-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 15px;
+    }
+
+    .application-tradesperson {
+      font-weight: bold;
+      font-size: 1.3em;
+      color: #333;
+    }
+
+    .application-price {
+      background: #28a745;
+      color: white;
+      padding: 8px 15px;
+      border-radius: 20px;
+      font-weight: bold;
+      font-size: 1.1em;
+    }
+
+    .task-info {
+      background: #f8f9fa;
+      padding: 15px;
+      border-radius: 10px;
+      margin-bottom: 15px;
+      border-left: 4px solid #00796b;
+    }
+
+    .task-title {
+      font-weight: bold;
+      color: #00796b;
+      font-size: 1.1em;
+      margin-bottom: 8px;
+    }
+
+    .proposal-section {
+      margin: 15px 0;
+    }
+
+    .proposal-text {
+      background: rgba(0, 121, 107, 0.1);
+      padding: 15px;
+      border-radius: 10px;
+      color: #555;
+      line-height: 1.6;
+      font-style: italic;
+      border: 1px solid rgba(0, 121, 107, 0.2);
+    }
+
+    .application-details {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 15px;
+      margin: 15px 0;
+    }
+
+    .detail-item {
+      text-align: center;
+      padding: 10px;
+      background: rgba(255, 255, 255, 0.7);
+      border-radius: 8px;
+    }
+
+    .detail-value {
+      font-weight: bold;
+      color: #00796b;
+      font-size: 1.1em;
+    }
+
+    .detail-label {
+      color: #666;
+      font-size: 0.9em;
+      margin-top: 5px;
+    }
+
+    .application-actions {
+      display: flex;
+      gap: 15px;
+      margin-top: 20px;
+    }
+
+    .btn-accept {
+      flex: 1;
+      padding: 12px;
+      background: #28a745;
+      color: white;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: bold;
+      transition: background 0.3s ease;
+    }
+
+    .btn-accept:hover {
+      background: #218838;
+    }
+
+    .btn-decline {
+      flex: 1;
+      padding: 12px;
+      background: #dc3545;
+      color: white;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: bold;
+      transition: background 0.3s ease;
+    }
+
+    .btn-decline:hover {
+      background: #c82333;
+    }
+
+    .btn-contact {
+      padding: 10px 15px;
+      background: #007bff;
+      color: white;
+      border: none;
+      border-radius: 10px;
+      cursor: pointer;
+      font-weight: bold;
+      text-decoration: none;
+      transition: background 0.3s ease;
+    }
+
+    .btn-contact:hover {
+      background: #0056b3;
     }
 
     /* Notifications */
@@ -242,7 +523,7 @@ $result = $conn->query($sql);
       margin-bottom: 15px;
     }
 
-    /* Contact Actions for Accepted Bookings */
+    /* Contact Actions */
     .contact-actions {
       display: flex;
       gap: 10px;
@@ -250,12 +531,15 @@ $result = $conn->query($sql);
       margin-top: 15px;
       padding-top: 15px;
       border-top: 1px solid #e0e0e0;
+      flex-wrap: wrap;
     }
 
     .contact-label {
       font-weight: bold;
       color: #00796b;
       margin-right: 10px;
+      flex-basis: 100%;
+      margin-bottom: 8px;
     }
 
     .contact-btn {
@@ -289,6 +573,16 @@ $result = $conn->query($sql);
 
     .sms-btn:hover {
       background: #1976D2;
+      transform: translateY(-1px);
+    }
+
+    .email-btn {
+      background: #FF5722;
+      color: white;
+    }
+
+    .email-btn:hover {
+      background: #E64A19;
       transform: translateY(-1px);
     }
 
@@ -614,6 +908,21 @@ $result = $conn->query($sql);
         flex-direction: column;
         gap: 15px;
       }
+      .quick-actions {
+        flex-direction: column;
+        align-items: center;
+      }
+      .action-btn {
+        width: 100%;
+        max-width: 300px;
+        justify-content: center;
+      }
+      .application-actions {
+        flex-direction: column;
+      }
+      .application-details {
+        grid-template-columns: 1fr;
+      }
     }
 </style>
 </head>
@@ -621,12 +930,32 @@ $result = $conn->query($sql);
 
 <div class="header">
     <h1>TradeLink Client Dashboard</h1>
+    <p class="subtitle">Welcome, <?= htmlspecialchars($_SESSION['client_name'] ?? 'Client') ?>! (ID: <?= $client_id ?>)</p>
     <p class="subtitle">Manage your bookings and find skilled professionals</p>
+    
+    <!-- Quick Action Buttons -->
+    <div class="quick-actions">
+        <a href="posttask.php" class="action-btn primary">
+            <i class="fas fa-clipboard-list"></i> Post a Task
+        </a>
+        <a href="browsetasks.php" class="action-btn">
+            <i class="fas fa-search"></i> Browse Posted Tasks
+        </a>
+        <a href="client-logout.php" class="action-btn" onclick="return confirm('Are you sure you want to logout?')" style="background: #dc3545; color: white;">
+            <i class="fas fa-sign-out-alt"></i> Logout
+        </a>
+    </div>
     
     <!-- Navigation Tabs -->
     <div class="nav-tabs">
         <button class="nav-tab active" onclick="showTab('browse')">
             <i class="fas fa-search"></i> Browse Tradespeople
+        </button>
+        <button class="nav-tab" onclick="showTab('applications')">
+            <i class="fas fa-clipboard-check"></i> Task Applications
+            <?php if (count($taskApplications) > 0): ?>
+                <span class="notification-badge"><?= count($taskApplications) ?></span>
+            <?php endif; ?>
         </button>
         <button class="nav-tab" onclick="showTab('bookings')">
             <i class="fas fa-calendar"></i> My Bookings (<?= count($bookings) ?>)
@@ -719,6 +1048,101 @@ $result = $conn->query($sql);
     </div>
 </div>
 
+<!-- Task Applications Tab -->
+<div id="applications-tab" class="tab-content">
+    <div class="applications-container">
+        <?php if (count($taskApplications) > 0): ?>
+            <?php foreach ($taskApplications as $app): ?>
+                <div class="application-card">
+                    <div class="application-header">
+                        <div class="application-tradesperson">
+                            <i class="fas fa-user-hard-hat"></i> 
+                            <?= htmlspecialchars($app['tradesperson_name']) ?>
+                        </div>
+                        <div class="application-price">
+                            <?= number_format($app['quoted_price'], 0) ?> XAF
+                        </div>
+                    </div>
+                    
+                    <div class="task-info">
+                        <div class="task-title">
+                            <i class="fas fa-tasks"></i> <?= htmlspecialchars($app['task_title']) ?>
+                        </div>
+                        <div style="color: #666; font-size: 0.9em; margin-top: 5px;">
+                            Budget Range: <?= number_format($app['budget_min'], 0) ?> XAF - <?= number_format($app['budget_max'], 0) ?> XAF
+                        </div>
+                    </div>
+
+                    <div class="application-details">
+                        <div class="detail-item">
+                            <div class="detail-value"><?= number_format($app['quoted_price'], 0) ?> XAF</div>
+                            <div class="detail-label">Quoted Price</div>
+                        </div>
+                        <div class="detail-item">
+                            <div class="detail-value"><?= htmlspecialchars($app['estimated_duration']) ?></div>
+                            <div class="detail-label">Duration</div>
+                        </div>
+                        <div class="detail-item">
+                            <div class="detail-value"><?= date('M j', strtotime($app['created_at'])) ?></div>
+                            <div class="detail-label">Applied On</div>
+                        </div>
+                    </div>
+
+                    <?php if ($app['proposal']): ?>
+                        <div class="proposal-section">
+                            <strong style="color: #00796b;">
+                                <i class="fas fa-lightbulb"></i> Proposal:
+                            </strong>
+                            <div class="proposal-text">
+                                <?= nl2br(htmlspecialchars($app['proposal'])) ?>
+                            </div>
+                        </div>
+                    <?php endif; ?>
+
+                    <div class="contact-actions">
+                        <div class="contact-label">
+                            <i class="fas fa-phone-alt"></i> Contact <?= htmlspecialchars($app['tradesperson_name']) ?>:
+                        </div>
+                        <?php if ($app['tradesperson_phone']): ?>
+                            <a href="tel:<?= htmlspecialchars($app['tradesperson_phone']) ?>" class="contact-btn call-btn">
+                                <i class="fas fa-phone"></i> Call
+                            </a>
+                            <a href="sms:<?= htmlspecialchars($app['tradesperson_phone']) ?>" class="contact-btn sms-btn">
+                                <i class="fas fa-sms"></i> SMS
+                            </a>
+                            <div class="contact-info-display">
+                                <i class="fas fa-mobile-alt"></i> <?= htmlspecialchars($app['tradesperson_phone']) ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if ($app['tradesperson_email']): ?>
+                            <a href="mailto:<?= htmlspecialchars($app['tradesperson_email']) ?>" class="contact-btn email-btn">
+                                <i class="fas fa-envelope"></i> Email
+                            </a>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="application-actions">
+                        <form method="POST" style="display: flex; gap: 15px; width: 100%;">
+                            <input type="hidden" name="application_id" value="<?= $app['id'] ?>">
+                            <button type="submit" name="accept_application" class="btn-accept" onclick="return confirm('Accept this application? This will assign the task to this tradesperson.')">
+                                <i class="fas fa-check"></i> Accept Application
+                            </button>
+                            <button type="submit" name="decline_application" class="btn-decline" onclick="return confirm('Decline this application?')">
+                                <i class="fas fa-times"></i> Decline
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        <?php else: ?>
+            <div class="no-results">
+                <i class="fas fa-clipboard-list"></i><br>
+                No task applications yet. Post a task to receive applications from skilled tradespeople!
+            </div>
+        <?php endif; ?>
+    </div>
+</div>
+
 <!-- My Bookings Tab -->
 <div id="bookings-tab" class="tab-content">
     <div class="bookings-container">
@@ -773,7 +1197,9 @@ $result = $conn->query($sql);
                             $typeIcons = [
                                 'booking_accepted' => '<i class="fas fa-check-circle" style="color: #28a745;"></i> Booking Accepted',
                                 'booking_declined' => '<i class="fas fa-times-circle" style="color: #dc3545;"></i> Booking Declined',
-                                'booking_completed' => '<i class="fas fa-flag-checkered" style="color: #007bff;"></i> Booking Completed'
+                                'booking_completed' => '<i class="fas fa-flag-checkered" style="color: #007bff;"></i> Booking Completed',
+                                'task_application' => '<i class="fas fa-clipboard-list" style="color: #ff6b35;"></i> New Task Application',
+                                'application_accepted' => '<i class="fas fa-handshake" style="color: #28a745;"></i> Application Accepted'
                             ];
                             echo $typeIcons[$notification['type']] ?? '<i class="fas fa-info-circle"></i> Notification';
                             ?>
@@ -786,20 +1212,30 @@ $result = $conn->query($sql);
                         <?= htmlspecialchars($notification['message']) ?>
                     </div>
 
-                    <?php if ($notification['type'] === 'booking_accepted' && $notification['tradesperson_phone']): ?>
+                    <?php 
+                    // Show contact actions for accepted bookings or applications
+                    if (($notification['type'] === 'booking_accepted' || $notification['type'] === 'application_accepted') && 
+                        (!empty($notification['tradesperson_phone']) || !empty($notification['tradesperson_email']))): ?>
                         <div class="contact-actions">
-                            <span class="contact-label">
-                                <i class="fas fa-phone-alt"></i> Contact <?= htmlspecialchars($notification['tradesperson_name']) ?>:
-                            </span>
-                            <a href="tel:<?= htmlspecialchars($notification['tradesperson_phone']) ?>" class="contact-btn call-btn">
-                                <i class="fas fa-phone"></i> Call
-                            </a>
-                            <a href="sms:<?= htmlspecialchars($notification['tradesperson_phone']) ?>" class="contact-btn sms-btn">
-                                <i class="fas fa-sms"></i> SMS
-                            </a>
-                            <div class="contact-info-display">
-                                <i class="fas fa-mobile-alt"></i> <?= htmlspecialchars($notification['tradesperson_phone']) ?>
+                            <div class="contact-label">
+                                <i class="fas fa-phone-alt"></i> Contact <?= htmlspecialchars($notification['tradesperson_name'] ?? 'Tradesperson') ?>:
                             </div>
+                            <?php if (!empty($notification['tradesperson_phone'])): ?>
+                                <a href="tel:<?= htmlspecialchars($notification['tradesperson_phone']) ?>" class="contact-btn call-btn">
+                                    <i class="fas fa-phone"></i> Call
+                                </a>
+                                <a href="sms:<?= htmlspecialchars($notification['tradesperson_phone']) ?>" class="contact-btn sms-btn">
+                                    <i class="fas fa-sms"></i> SMS
+                                </a>
+                                <div class="contact-info-display">
+                                    <i class="fas fa-mobile-alt"></i> <?= htmlspecialchars($notification['tradesperson_phone']) ?>
+                                </div>
+                            <?php endif; ?>
+                            <?php if (!empty($notification['tradesperson_email'])): ?>
+                                <a href="mailto:<?= htmlspecialchars($notification['tradesperson_email']) ?>" class="contact-btn email-btn">
+                                    <i class="fas fa-envelope"></i> Email
+                                </a>
+                            <?php endif; ?>
                         </div>
                     <?php endif; ?>
 
@@ -816,14 +1252,14 @@ $result = $conn->query($sql);
         <?php else: ?>
             <div class="no-results">
                 <i class="fas fa-bell-slash"></i><br>
-                No notifications yet. You'll receive updates about your bookings here!
+                No notifications yet. You'll receive updates about your bookings and tasks here!
             </div>
         <?php endif; ?>
     </div>
 </div>
 
 <script>
-  // Tab functionality - Fixed version
+// Tab functionality
 function showTab(tabName) {
     // Hide all tab contents
     document.querySelectorAll('.tab-content').forEach(tab => {
@@ -838,34 +1274,16 @@ function showTab(tabName) {
     // Show selected tab
     document.getElementById(tabName + '-tab').classList.add('active');
     
-    // Add active class to clicked button - find the button that was clicked
+    // Add active class to clicked button
     document.querySelectorAll('.nav-tab').forEach(btn => {
         if (btn.textContent.toLowerCase().includes(tabName.toLowerCase()) || 
             (tabName === 'browse' && btn.textContent.includes('Browse')) ||
+            (tabName === 'applications' && btn.textContent.includes('Applications')) ||
             (tabName === 'bookings' && btn.textContent.includes('Bookings')) ||
             (tabName === 'notifications' && btn.textContent.includes('Notifications'))) {
             btn.classList.add('active');
         }
     });
-}
-
-// Alternative tab function that works with onclick events
-function switchTab(element, tabName) {
-    // Hide all tab contents
-    document.querySelectorAll('.tab-content').forEach(tab => {
-        tab.classList.remove('active');
-    });
-    
-    // Remove active class from all tab buttons
-    document.querySelectorAll('.nav-tab').forEach(btn => {
-        btn.classList.remove('active');
-    });
-    
-    // Show selected tab
-    document.getElementById(tabName + '-tab').classList.add('active');
-    
-    // Add active class to clicked button
-    element.classList.add('active');
 }
 
 // Toggle review section
@@ -924,7 +1342,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
 
-    // Search functionality - Enhanced
+    // Search functionality
     window.searchTradespeople = function() {
         const searchTerm = document.getElementById('searchInput').value.toLowerCase().trim();
         const cards = document.querySelectorAll('.card[data-name]');
@@ -968,44 +1386,14 @@ document.addEventListener('DOMContentLoaded', function() {
             }
         });
 
-        // Real-time search as user types (optional)
+        // Real-time search as user types
         searchInput.addEventListener('input', function() {
             searchTradespeople();
         });
     }
 
-    // Auto-refresh notifications every 30 seconds
-    function refreshNotifications() {
-        // Only refresh if we're on the notifications tab
-        const notificationsTab = document.getElementById('notifications-tab');
-        if (notificationsTab && notificationsTab.classList.contains('active')) {
-            // Simple page reload for now - you can implement AJAX later
-            // location.reload();
-            
-            // Or implement AJAX refresh:
-            // fetch('get_notifications.php')
-            //     .then(response => response.text())
-            //     .then(data => {
-            //         document.querySelector('.notifications-container').innerHTML = data;
-            //     });
-        }
-    }
-
-    // Set up auto-refresh timer
-    setInterval(refreshNotifications, 30000); // 30 seconds
-
-    // Initialize any additional functionality
     console.log('TradeLink Dashboard loaded successfully!');
 });
-
-// Additional helper functions
-function clearSearch() {
-    const searchInput = document.getElementById('searchInput');
-    if (searchInput) {
-        searchInput.value = '';
-        searchTradespeople();
-    }
-}
 
 // Form submission handler for reviews
 document.addEventListener('submit', function(e) {

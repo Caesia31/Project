@@ -28,7 +28,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         // Check password (assuming hashed passwords in DB)
         if (password_verify($password_input, $row['password'])) {
             $_SESSION['tradesperson_id'] = $row['id'];
-            header("Location: /Project/tradashboard.php");
+            $_SESSION['user_type'] = 'tradesperson';
+            header("Location: tradesperson-dashboard.php");
             exit();
         } else {
             echo "Invalid password.";

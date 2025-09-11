@@ -1,6 +1,11 @@
 <?php
 session_start();
 
+// Unset specific session variables
+unset($_SESSION['tradesperson_id']);
+unset($_SESSION['user_type']);
+unset($_SESSION['tradesperson_name']);
+
 // Destroy all session data
 $_SESSION = array();
 

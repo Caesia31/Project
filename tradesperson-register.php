@@ -1,6 +1,14 @@
 <?php
 session_start(); // Add this line at the very top
 
+// Handle logout request
+if (isset($_GET['logout'])) {
+    session_destroy();
+    session_start();
+    header("Location: tradesperson-register.php");
+    exit();
+}
+
 $message = '';
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
@@ -38,10 +46,12 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         
         // Set session with the new tradesperson's ID
         $_SESSION['tradesperson_id'] = $new_tradesperson_id;
+        $_SESSION['tradesperson_name'] = $name;
+        $_SESSION['user_type'] = 'tradesperson';
         
         // Redirect to tradesperson dashboard on success
         header("Location: tradesperson-dashboard.php");
-        exit;
+        exit();
       } else {
         $message = "Registration failed. Try again.";
       }
@@ -264,7 +274,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     </form>
 
     <div class="login-link">
-      Already have an account? <a href="tradeperson-login.php">Login</a>
+      Already have an account? <a href="tradeperson-login.php?logout=1">Login</a>
     </div>
   </div>
 
